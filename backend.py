@@ -1,16 +1,20 @@
 """Platform services, configuration and browser authorization."""
 import ctypes
+import http.client
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 from recorder import Store, NOTICE
 from key_manager import KeyManager
 
@@ -47,11 +51,9 @@ def share_connection(key_id,model):
     if entry is None:raise ValueError('找不到这把密钥，请刷新列表后重试。')
     if not entry['enabled']:raise ValueError('这把密钥已停用，请先启用再分享。')
     if not active():raise ValueError('请先启动中转服务，再复制给朋友。')
-    status=public_status()
-    match=re.search(r'https://[a-zA-Z0-9.-]+(?::\d+)?',status)
-    if not match or 'Funnel on' not in status:
+    url=public_base_url()
+    if not url:
         raise ValueError('尚未开启公网访问。本机地址无法供朋友使用，请先在「连接与服务」中开启公网。')
-    url=match[0].rstrip('/')+'/v1'
     return f'使用者：{entry["name"]}\nBase URL：{url}\nAPI Key：{entry["secret"]}\n模型：{model}\n\n使用告知：{NOTICE}'
 
 def create_key(name):
@@ -269,6 +271,122 @@ def public_status():
     if not exe:return '尚未安装 Tailscale。点击「开启公网」会引导安装。'
     return run([exe,'funnel','status'])
 
+def public_base_url(port=None):
+    exe=tailscale()
+    if not exe:return None
+    if port is None:port,_=settings()
+    config=json.loads(run([exe,'funnel','status','--json'])) or {}
+    allowed=config.get('AllowFunnel') or {}
+    routes=config.get('Web') or {}
+    for authority in sorted(routes,key=lambda name:(not name.endswith(':443'),name)):
+        if not allowed.get(authority):continue
+        handlers=routes[authority].get('Handlers') or {}
+        root=handlers.get('/') or {}
+        target=urlsplit(root.get('Proxy',''))
+        if (target.scheme=='http' and target.hostname in ('127.0.0.1','localhost','::1')
+                and (target.port or 80)==port and target.path in ('','/')):
+            return 'https://'+authority.removesuffix(':443')+'/v1'
+    return None
+
+def public_relay_addresses(host):
+    lookup=shutil.which('nslookup')
+    if not lookup:
+        raise RuntimeError('缺少 nslookup，无法查询公网 DNS。')
+    for resolver in ('1.1.1.1','8.8.8.8','2606:4700:4700::1111'):
+        addresses=[]
+        for record_type in ('A','AAAA'):
+            try:
+                output=run([lookup,f'-type={record_type}','-timeout=2','-retry=1',host+'.',resolver],timeout=4)
+            except (RuntimeError,subprocess.TimeoutExpired):
+                continue
+            # nslookup lists the DNS server before the answer, including on Windows.
+            answer=output.partition('\n\n')[2]
+            for token in answer.split():
+                try:address=ipaddress.ip_address(token)
+                except ValueError:continue
+                if address.is_global and not address.is_multicast and str(address)!=resolver:
+                    addresses.append(str(address))
+        if addresses:return list(dict.fromkeys(addresses))
+    raise RuntimeError('公网 DNS 未返回可用的 Funnel 中继地址。')
+
+def public_api_request(url, relay, key, path, payload=None, timeout=10):
+    host = url.hostname
+    port = url.port or 443
+    context = ssl.create_default_context()
+    headers = {'Authorization': 'Bearer '+key, 'Connection': 'close'}
+    method = 'GET'
+    body = None
+    if payload is not None:
+        method = 'POST'
+        body = json.dumps(payload).encode()
+        headers['Content-Type'] = 'application/json'
+    with socket.create_connection((relay, port), timeout=5) as connection:
+        # Keep the public hostname for certificate verification, SNI and the Host header.
+        with context.wrap_socket(connection,server_hostname=host) as tls:
+            tls.settimeout(timeout)
+            client = http.client.HTTPConnection(host, port)
+            client.sock = tls
+            try:
+                client.request(method, url.path+path, body=body, headers=headers)
+                with client.getresponse() as response:
+                    if response.status != 200:
+                        return response.status, {}
+                    try:
+                        data = json.loads(response.read(1024*1024))
+                    except ValueError:
+                        data = None
+                    return response.status, data if isinstance(data, dict) else {}
+            finally:
+                client.close()
+
+def test_public_connectivity(model):
+    model = model.strip()
+    if not model:
+        raise ValueError('请填写要测试的模型名。')
+    port, key = settings()
+    base = public_base_url(port)
+    if not base:
+        raise RuntimeError('未找到中转站的 Funnel 公网入口，请先开启公网。')
+    if not key:
+        raise RuntimeError('未找到当前 API Key，请先配置中转站。')
+    url = urlsplit(base)
+    for relay in public_relay_addresses(url.hostname):
+        try:
+            status, data = public_api_request(url, relay, key, '/models')
+        except (OSError, http.client.HTTPException):
+            continue
+        if status in (401,403):
+            raise RuntimeError(f'公网入口可达，当前 Key 鉴权未通过（HTTP {status}）。\n{base}')
+        if status != 200:
+            raise RuntimeError(f'公网入口返回 HTTP {status}，模型列表检查未通过。\n{base}')
+        models = data.get('data')
+        if not isinstance(models, list):
+            raise RuntimeError(f'公网入口已响应，返回内容不是有效的模型列表。\n{base}')
+        break
+    else:
+        raise RuntimeError(f'已解析公网地址，连接 Funnel 中继或校验 HTTPS 时失败。\n{base}')
+
+    payload = {
+        'model': model,
+        'messages': [{'role': 'user', 'content': 'Reply with exactly OK.'}],
+        'max_tokens': 96,
+        'stream': False,
+    }
+    try:
+        status, data = public_api_request(url, relay, key, '/chat/completions', payload, timeout=60)
+    except (OSError, http.client.HTTPException):
+        raise RuntimeError(f'公网鉴权通过，等待 {model} 对话回复时连接中断或超时。\n{base}') from None
+    if status != 200:
+        raise RuntimeError(f'公网鉴权通过，{model} 对话请求返回 HTTP {status}。\n{base}')
+    choices = data.get('choices')
+    first = choices[0] if isinstance(choices, list) and choices else None
+    message = first.get('message') if isinstance(first, dict) else None
+    reply = message.get('content') if isinstance(message, dict) else None
+    if not isinstance(reply, str) or not reply.strip() or data.get('error'):
+        raise RuntimeError(f'公网鉴权通过，{model} 对话接口未返回有效文字回复。\n{base}')
+    preview = ' '.join(reply.replace(key, '[已隐藏]').split())[:120]
+    return f'公网连通性测试通过。鉴权成功，读取到 {len(models)} 个模型。\n{model} 的实际回复：{preview}\n{base}'
+
 def elevated(command,timeout=600,on_line=None):
     if not WINDOWS:return run(['pkexec',*command],timeout=timeout)
     # Run the elevated command with a per-user output file so login URLs reach the browser.
@@ -353,9 +471,8 @@ def test_key_capabilities(key_id,model,extended=False,target='local',on_update=N
     if not model.strip():raise ValueError('请填写要测试的模型名。')
     port,_=settings();local=f'http://127.0.0.1:{port}/v1';public=None
     try:
-        status=public_status();match=re.search(r'https://[a-zA-Z0-9.-]+(?::\d+)?',status)
-        if match and 'Funnel on' in status:public=match[0].rstrip('/')+'/v1'
-    except (RuntimeError,OSError,subprocess.TimeoutExpired):pass
+        public=public_base_url(port)
+    except (RuntimeError,OSError,ValueError,subprocess.TimeoutExpired):pass
     if target=='public' and not public:raise ValueError('没有可用的公网入口，请先开启公网访问，或选择本机测试。')
     tester=Tester(entry['secret'],model.strip(),public if target=='public' else local,
                   public_url=public,extended=extended,on_update=on_update,cancel=cancel)

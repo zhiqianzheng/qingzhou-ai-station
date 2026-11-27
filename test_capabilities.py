@@ -20,6 +20,17 @@ class FakeTransport:
         return Reply(200,{}, {'choices':[{'message':{'content':text}}]})
 
 class CapabilityTests(unittest.TestCase):
+    def test_public_target_reports_connectivity_from_auth_request(self):
+        transport=FakeTransport()
+        base='https://demo.ts.net/v1'
+        tester=Tester('secret','demo',base,public_url=base,transport=transport)
+        with patch.object(tester,'probe_websocket',return_value='WebSocket verified'):
+            report=tester.run()
+        rows={row['id']:row for row in report['results']}
+        self.assertEqual(rows['public']['status'],'通过')
+        self.assertIn(base,rows['public']['detail'])
+        self.assertEqual([call for call in transport.calls if call[1]=='models'],[(base,'models',None)])
+
     def test_basic_checks_payloads_and_does_not_run_expensive_extensions(self):
         transport=FakeTransport()
         tester=Tester('key-secret','demo','http://localhost/v1',transport=transport)

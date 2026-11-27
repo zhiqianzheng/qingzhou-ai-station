@@ -70,12 +70,12 @@ class SharingTests(unittest.TestCase):
             root=Path(d);config=root/'config.yaml'
             config.write_text('access:\n  api-keys:\n    - demo-old-key\n')
             manager=KeyManager(config,root/'state');entry=manager.create('朋友 A')
-            with patch.object(b,'key_manager',return_value=manager),patch.object(b,'active',return_value=True),patch.object(b,'public_status',return_value='# Funnel on:\nhttps://demo.ts.net (Funnel on)'):
+            with patch.object(b,'key_manager',return_value=manager),patch.object(b,'active',return_value=True),patch.object(b,'public_base_url',return_value='https://demo.ts.net/v1'):
                 text=b.share_connection(entry['id'],'demo-model')
                 self.assertIn(entry['secret'],text);self.assertIn('https://demo.ts.net/v1',text)
                 self.assertIn('朋友 A',text);self.assertIn('demo-model',text);self.assertIn('使用告知',text)
                 self.assertNotIn('127.0.0.1',text)
-                with patch.object(b,'public_status',return_value='No serve config'):
+                with patch.object(b,'public_base_url',return_value=None):
                     with self.assertRaises(ValueError):b.share_connection(entry['id'],'demo-model')
                 manager.update(entry['id'],enabled=False)
                 with self.assertRaises(ValueError):b.share_connection(entry['id'],'demo-model')

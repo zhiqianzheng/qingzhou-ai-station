@@ -9,12 +9,12 @@ admin() {
   elif command -v pkexec >/dev/null; then pkexec "$@"
   else sudo "$@"; fi
 }
-if ! /usr/bin/python3 -c 'import tkinter, aiohttp, yaml' 2>/dev/null; then
+if ! /usr/bin/python3 -c 'import tkinter, aiohttp, yaml' 2>/dev/null || ! command -v nslookup >/dev/null; then
   if command -v apt-get >/dev/null; then
     admin apt-get update
-    admin apt-get install -y python3 python3-tk python3-aiohttp python3-yaml
+    admin apt-get install -y python3 python3-tk python3-aiohttp python3-yaml dnsutils
   else
-    echo '请通过系统包管理器安装 Python 3 和 tkinter，再重新运行。'; exit 1
+    echo '请通过系统包管理器安装 Python 3、tkinter、aiohttp、PyYAML 和 nslookup，再重新运行。'; exit 1
   fi
 fi
 app_dest="$HOME/.local/opt/ai-station"

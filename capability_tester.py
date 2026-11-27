@@ -134,10 +134,14 @@ class Tester:
     def run(self):
         try:
             auth=self.execute('auth','连接 / 鉴权 / 模型列表',self.auth)
+            same_public_target=self.public and self.public.rstrip('/')==self.base.rstrip('/')
+            if same_public_target:
+                row=dict(auth,id='public',name='公网地址连通性',detail=f'{self.public} · {auth["detail"]}')
+                self.rows.append(row);self.emit(row)
             if auth['status']!='通过':
                 for id,name in BASIC+EXTENDED:self.skip(id,name,'当前目标的连接或鉴权未通过，未发送生成请求。')
                 return self.report()
-            if self.public and self.public.rstrip('/')!=self.base.rstrip('/'):
+            if self.public and not same_public_target:
                 self.execute('public','公网地址连通性',lambda:self.public_auth())
             elif not self.public:self.skip('public','公网地址连通性','未取得可测试的公网地址，仅检查本机中转。','未验证')
             if self.model not in self.models:

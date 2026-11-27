@@ -10,7 +10,7 @@ Package: qingzhou-ai-station
 Version: 0.3.0
 Architecture: amd64
 Maintainer: zhiqianzheng <133075010+zhiqianzheng@users.noreply.github.com>
-Depends: python3 (>= 3.10), python3-tk, python3-aiohttp, python3-yaml, policykit-1
+Depends: python3 (>= 3.10), python3-tk, python3-aiohttp, python3-yaml, policykit-1, bind9-dnsutils | dnsutils
 Section: net
 Priority: optional
 Description: AI gateway desktop app with opt-in local conversation history

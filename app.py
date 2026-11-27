@@ -51,10 +51,12 @@ class App:
         self.field(connect,'API Key',self.key,True)
         self.field(connect,'测试模型',self.model,editable=True)
         row=ttk.Frame(connect);row.pack(fill='x',pady=12)
-        for label,fn in [('测试连接',lambda:b.test(self.test_model)),('查看公网',b.public_status),('开启公网',lambda:b.enable_public(self.open_url)),('关闭公网',b.disable_public)]:
-            ttk.Button(row,text=label,command=lambda f=fn:self.task(f)).pack(side='left',padx=(0,8))
+        ttk.Button(row,text='测试连接',command=lambda:self.task(lambda:b.test(self.test_model))).pack(side='left',padx=(0,8))
+        for label,fn in [('查看公网',b.public_status),('公网连通性测试',lambda:b.test_public_connectivity(self.test_model)),
+                         ('开启公网',lambda:b.enable_public(self.open_url)),('关闭公网',b.disable_public)]:
+            ttk.Button(row,text=label,command=lambda f=fn:self.task(f,update_public=True)).pack(side='left',padx=(0,8))
         ttk.Button(row,text='网络代理',command=self.proxy_dialog).pack(side='left')
-        ttk.Label(connect,text='开启公网会安装 / 配置 Tailscale，并引导本人登录授权。关闭窗口后服务继续运行。',wraplength=850).pack(anchor='w',pady=5)
+        ttk.Label(connect,text='开启公网会配置 Tailscale 并引导登录授权。公网连通性测试会用所填模型发送一条短消息。关闭窗口后服务继续运行。',wraplength=850).pack(anchor='w',pady=5)
         self.output=tk.Text(connect,height=7,wrap='word',bg='#152b40',fg='#dceef4',relief='flat',padx=12,pady=10,font=('Sans',10))
         self.output.pack(fill='both',expand=True,pady=(10,0));self.output.configure(state='disabled')
         self.record_status=tk.StringVar()
@@ -86,7 +88,7 @@ class App:
         scroll.pack(side='right',fill='y');self.detail.pack(fill='both',expand=True,pady=(8,0))
         self.build_key_tab(keys)
         self.refresh();self.poll_history();self.log('欢迎。现有配置已保留。对话记录默认关闭，需要告知使用者后手动开启。')
-        if b.tailscale():root.after(500,lambda:self.task(b.public_status))
+        if b.tailscale():root.after(500,lambda:self.task(b.public_status,update_public=True))
     def build_key_tab(self,parent):
         self.key_action_in_progress=False;self.pending_key_id=None;self.keys={}
         ttk.Label(parent,text='给每位使用者创建独立的 API Key',font=('Sans',15,'bold')).pack(anchor='w')
@@ -184,20 +186,23 @@ class App:
         self.accounts.set('账号：'+b.accounts())
         self.record_status.set('● 对话记录已开启' if b.store().options().get('enabled') else '○ 对话记录已关闭')
         self.refresh_keys()
-    def task(self,fn):
+    def task(self,fn,update_public=False):
         if self.busy:return
         self.busy=True;self.test_model=self.model.get().strip();self.log('正在处理…如出现浏览器或系统授权窗口，请按提示完成。')
         def worker():
             try:result=fn() or '操作完成'
             except Exception as e:result='未完成：'+str(e)
-            self.root.after(0,lambda:self.done(result))
+            public_url=None
+            if update_public:
+                try:public_url=b.public_base_url() or '未检测到中转站公网入口'
+                except Exception:public_url='公网入口查询失败'
+            self.root.after(0,lambda:self.done(result,public_url))
         threading.Thread(target=worker,daemon=True).start()
-    def done(self,result):
+    def done(self,result,public_url=None):
         self.busy=False;self.refresh();self.log(result)
         if self.key_action_in_progress:self.key_status.set(str(result));self.key_action_in_progress=False
         self.poll_history(schedule=False,force=True)
-        match=re.search(r'https://[a-zA-Z0-9.:-]+\.ts\.net',str(result))
-        if match:self.public.set(match[0]+'/v1')
+        if public_url is not None:self.public.set(public_url)
     def proxy_dialog(self):
         if self.busy:return
         value=simpledialog.askstring('网络代理','代理地址，例如 http://127.0.0.1:7897；留空表示直连。',parent=self.root)
